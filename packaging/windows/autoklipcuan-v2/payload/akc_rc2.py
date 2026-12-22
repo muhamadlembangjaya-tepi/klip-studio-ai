@@ -2,7 +2,7 @@
 import json,re,math
 from pathlib import Path
 
-def extract(text,g,duration,count):
+def extract(text,g,duration,count,max_clip_seconds=180):
     # Full paste: marked payload, explicit fenced array, or recommendation-labelled prose.
     raw=None
     marker=re.search(r'KLIP_JSON_BEGIN\s*(.*?)\s*KLIP_JSON_END',text,re.S)
@@ -46,7 +46,7 @@ def extract(text,g,duration,count):
                 hashtags=pick('hashtag','hashtags'))
             rows.append(row)
     if not isinstance(rows,list) or not rows:raise ValueError('Tidak ada daftar rekomendasi valid.')
-    parsed=g['gemini_import_r'](json.dumps(rows,ensure_ascii=False),duration,count)
+    parsed=g['gemini_import_r'](json.dumps(rows,ensure_ascii=False),duration,count,max_clip_seconds=max_clip_seconds)
     indexed={}
     for r in rows:
         try:indexed.setdefault((g['seconds'](r['start']),g['seconds'](r['end'])),r)
@@ -71,7 +71,10 @@ def expr(keys,field,base,mode,dur):
     out=str(getattr(a[-1],field))
     for k,n in reversed(list(zip(a,a[1:]))):
         v=getattr(k,field);nv=getattr(n,field)
-        val=str(v) if mode=='hold' else f'({v}+({nv}-{v})*(t-{k.t})/{n.t-k.t})'
+        transition=getattr(k,'transition',None) or mode
+        u=f'((t-{k.t})/{n.t-k.t})'
+        val=str(v) if transition=='hold' else f'({v}+({nv}-{v})*{u})'
+        if transition=='ease':val=f'({v}+({nv}-{v})*{u}*{u}*(3-2*{u}))'
         out=f'if(lt(t,{n.t}),{val},{out})'
     return out
 

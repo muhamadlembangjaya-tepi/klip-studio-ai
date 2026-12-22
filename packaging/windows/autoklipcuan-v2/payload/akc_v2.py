@@ -1,5 +1,5 @@
 """AutoKlipCuan V2: lightweight, optional workspace on the existing local server."""
-import hashlib,json,math,os,re,shutil,subprocess,tempfile,threading,uuid
+import hashlib,json,math,os,re,shutil,subprocess,tempfile,threading,uuid,time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel,Field
 
+MAX_CLIP_SECONDS=600
 RATIOS={'9:16':(1080,1920),'16:9':(1920,1080),'1:1':(1080,1080),'4:5':(1080,1350)}
 class Range(BaseModel):
     source_id:str
@@ -16,13 +17,18 @@ class Import(BaseModel):
     source_id:str
     text:str=Field(min_length=1,max_length=500000)
     count:int=Field(default=10,ge=1,le=10)
+    max_clip_seconds:Literal[180,600]=180
 class Media(Range):
     language:Literal['auto','id','en']='id'
 class Keyframe(BaseModel):
-    t:float=Field(ge=0,le=180)
+    t:float=Field(ge=0,le=MAX_CLIP_SECONDS)
     x:float=Field(ge=0,le=100)
     y:float=Field(ge=0,le=100)
     zoom:float=Field(ge=1,le=3)
+    transition:Literal['hold','smooth','ease']|None=None
+class Focus(Range):
+    ratio:Literal['9:16','16:9','1:1','4:5','original']='9:16'
+    target:Literal['auto','left','right']='auto'
 class Settings(Media):
     ratio:Literal['9:16','16:9','1:1','4:5','original']='9:16'
     layout:Literal['crop','fit','blur','gaming']='crop'
@@ -36,7 +42,7 @@ class Settings(Media):
     hook_font_id:str=Field(default='',pattern=r'^(?:[a-f0-9]{64}\.(?:ttf|otf))?$')
     hook:str=Field(default='',max_length=160)
     hook_style:Literal['none','headline','card','accent']='none'
-    hook_seconds:float=Field(default=3,ge=.2,le=180)
+    hook_seconds:float=Field(default=3,ge=.2,le=MAX_CLIP_SECONDS)
     subtitle:str=Field(default='',max_length=200000)
     caption_style:Literal['lime','gold','rose','aqua','plain']='lime'
     caption_font:Literal['bold','regular','italic']='bold'
@@ -50,11 +56,15 @@ class Settings(Media):
     logo_id:str=Field(default='',pattern=r'^(?:[a-f0-9]{32}\.(?:png|jpg|jpeg))?$')
 class Batch(BaseModel):
     clips:list[Settings]=Field(min_length=1,max_length=10)
+    force:bool=False
 
 def register(app,g):
     from akc_rc2 import extract,expr,animate_ass
+    from akc_cache import render_key,match,store,file_stamp,digest
     data=g['DATA']; cache=data/'v2-cache'; cache.mkdir(exist_ok=True)
     gate=threading.Lock()
+    index=cache/'export-index'
+    engine=digest({name:hashlib.sha256((g['ROOT']/name).read_bytes()).hexdigest() for name in ('akc_v2.py','akc_rc2.py','akc_cache.py','app.py','clip_analysis.py','text_composer.py','overlay_composer.py','ai_engine/gaming_split.py')})
     font_root=g['ROOT']/'static'/'akc-fonts'
     manifest=font_root/'manifest.json'
     if manifest.is_file():
@@ -65,17 +75,24 @@ def register(app,g):
 
     def checked(q):
         p,title,d=g['source'](q.source_id)
-        if not math.isfinite(q.start) or not math.isfinite(q.end) or not 0<=q.start<q.end<=d or q.end-q.start>180 or q.end-q.start<1:
-            raise HTTPException(400,'Rentang klip harus 1–180 detik dan di dalam video.')
+        if not math.isfinite(q.start) or not math.isfinite(q.end) or not 0<=q.start<q.end<=d or q.end-q.start>MAX_CLIP_SECONDS or q.end-q.start<1:
+            raise HTTPException(400,'Rentang klip harus 1–600 detik (maksimal 10 menit) dan di dalam video.')
         return p,title,d
     def key(p,a,b):
         return hashlib.sha256(f'{p}|{a:.3f}|{b:.3f}|1080'.encode()).hexdigest()
     def lookup(p,a,b):
+        candidates=[]
         for meta in cache.glob('*.json'):
             try:
-                m=json.loads(meta.read_text()); f=meta.with_suffix('.mp4')
-                if m['url']==p and m['start']<=a and m['end']>=b and f.is_file():return str(f),a-m['start'],m['id']
-            except (ValueError,OSError,KeyError):continue
+                m=json.loads(meta.read_text(encoding='utf8'));f=meta.with_suffix('.mp4')
+                if m['url']==p and m['start']<=a and m['end']>=b and m['id']==meta.stem and re.fullmatch('[a-f0-9]{64}',m['id']) and f.is_file() and not f.is_symlink() and f.stat().st_size>0:
+                    candidates.append((m['end']-m['start'],f,a-m['start'],m['id']))
+            except (ValueError,OSError,KeyError,TypeError):continue
+        for _,f,offset,k in sorted(candidates,key=lambda v:(v[0],str(v[1]))):
+            try:
+                info=g['media_info'](str(f))
+                if info['duration']+.5>=offset+b-a:return str(f),offset,k
+            except Exception:continue
         return None
     def material(i,q):
         p,_,d=checked(q)
@@ -83,7 +100,9 @@ def register(app,g):
             if not Path(p).is_file():raise ValueError('Video lokal tidak ditemukan')
             return p,q.start,None
         found=lookup(p,q.start,q.end)
-        if found:return found
+        if found:
+            g['jobs'][i]['source_cache_hits']=g['jobs'][i].get('source_cache_hits',0)+1
+            return found
         # Source-clock buffer allows nearby edits without another download.
         a=max(0,math.floor(q.start-5)); b=min(d,math.ceil(q.end+5)); k=key(p,a,b)
         with tempfile.TemporaryDirectory(dir=cache) as td:
@@ -99,7 +118,7 @@ def register(app,g):
     def job(fn,total=1):
         if not gate.acquire(False):raise HTTPException(409,'Workspace V2 sedang bekerja. Tunggu atau batalkan.')
         i=uuid.uuid4().hex[:12]
-        g['jobs'][i]=dict(status='pending',progress=0,current=0,total=total,files=[],errors=[],reports={},cancel=False,detail='Menyiapkan')
+        g['jobs'][i]=dict(status='pending',progress=0,current=0,total=total,files=[],errors=[],reports={},cache_flags=[],reused_count=0,rendered_count=0,source_cache_hits=0,cancel=False,detail='Menyiapkan')
         def run():
             j=g['jobs'][i]
             try:
@@ -116,7 +135,7 @@ def register(app,g):
     def legacy_home():return FileResponse(g['ROOT']/'static'/'index.html')
     def import_meta(q):
         _,_,duration=g['source'](q.source_id)
-        return extract(q.text,g,duration,q.count)
+        return extract(q.text,g,duration,q.count,q.max_clip_seconds)
     @app.post('/api/v2/import')
     def parse(q:Import):
         try:return import_meta(q)
@@ -141,9 +160,16 @@ def register(app,g):
             g['check_cancel'](i)
             m=g['media_info'](p)
             if not m['audio']:raise ValueError('Video tidak memiliki audio')
-            ck=hashlib.sha256(f'{p}|{offset:.3f}|{q.end-q.start:.3f}|{q.language}|{Path(p).stat().st_mtime_ns}'.encode()).hexdigest()
+            model=g['ROOT']/'asr_models'/'small'
+            model_stamp=[file_stamp(model/x) for x in ('model.bin','config.json','tokenizer.json','vocabulary.txt') if (model/x).is_file()]
+            ck=digest({'asr':2,'source':file_stamp(p),'offset':offset,'duration':q.end-q.start,'language':q.language,'model':model_stamp,'engine':hashlib.sha256((g['ROOT']/'asr_worker.py').read_bytes()).hexdigest()})
             f=cache/('asr-'+ck+'.vtt')
-            if f.exists():j['transcript']=f.read_text(encoding='utf8');return
+            if f.is_file() and not f.is_symlink():
+                try:
+                    text=f.read_text(encoding='utf8')
+                    if text.startswith('WEBVTT') and '-->' in text:
+                        j.update(transcript=text,detail='Subtitle dari cache',asr_cache_hit=True);return
+                except (OSError,UnicodeError):pass
             if not g['model_lock'].acquire(False):raise ValueError('ASR sedang digunakan')
             try:
                 j.update(status='processing',detail='Transkripsi audio lokal (tanpa crop)')
@@ -154,16 +180,70 @@ def register(app,g):
                 for row in rows:
                     a=max(0,row['start_ms']-round(offset*1000));b=min(round((q.end-q.start)*1000),row['end_ms']-round(offset*1000))
                     if b>a:lines.extend([g['asr'].timestamp(a)+' --> '+g['asr'].timestamp(b),row['text'],''])
-                j['transcript']='\n'.join(lines);f.write_text(j['transcript'],encoding='utf8')
+                j['transcript']='\n'.join(lines)
+                if '-->' in j['transcript']:
+                    temp=f.with_suffix('.tmp')
+                    try:temp.write_text(j['transcript'],encoding='utf8');temp.replace(f)
+                    finally:temp.unlink(missing_ok=True)
             finally:g['model_lock'].release()
         return job(work)
-    def encode(i,j,q,n):
+    @app.get('/api/v2/focus-status')
+    def focus_status():
+        exe=g['ROOT']/'.venv-focus'/('Scripts/python.exe' if os.name=='nt' else 'bin/python')
+        ready=g['ROOT']/'.venv-focus'/'focus-ready.txt'
+        return {'available':exe.is_file() and ready.is_file()}
+    @app.post('/api/v2/focus')
+    def focus(q:Focus):
+        checked(q)
+        if not focus_status()['available']:raise HTTPException(400,'Smart Focus belum terpasang. Jalankan Install-Optional-Focus.ps1.')
+        def work(i,j):
+            p,offset,_=material(i,q);info=g['media_info'](p)
+            g['check_cancel'](i)
+            w,h=RATIOS.get(q.ratio,(info['width'],info['height']))
+            exe=g['ROOT']/'.venv-focus'/('Scripts/python.exe' if os.name=='nt' else 'bin/python')
+            j.update(status='processing',detail='Menganalisis sampel wajah dan pergantian adegan (CPU)')
+            proc=subprocess.Popen([str(exe),str(g['ROOT']/'focus_worker.py'),p,str(offset),str(q.end-q.start),f'{w}:{h}',q.target],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8',errors='replace',start_new_session=os.name!='nt')
+            g['processes'][i]=proc;deadline=time.monotonic()+max(240,min(900,(q.end-q.start)*2))
+            try:
+                while True:
+                    g['check_cancel'](i)
+                    if time.monotonic()>deadline:raise ValueError('Smart Focus terlalu lama. Pilih klip lebih pendek.')
+                    try:out,err=proc.communicate(timeout=.4);break
+                    except subprocess.TimeoutExpired:continue
+                g['check_cancel'](i)
+                if proc.returncode:raise ValueError(err[-400:].strip() or 'Smart Focus gagal.')
+                r=json.loads(out)
+                keys=[Keyframe.model_validate(k).model_dump() for k in r['keyframes']]
+                if not 1<=len(keys)<=24 or keys[0]['t']!=0 or any(k['t']>q.end-q.start for k in keys) or sorted({k['t'] for k in keys})!=[k['t'] for k in keys]:raise ValueError('Hasil keyframe tidak valid')
+                j['focus']={**r,'keyframes':keys}
+            finally:
+                if proc.poll() is None:g['stop_process'](proc)
+                g['processes'].pop(i,None)
+        return job(work)
+    def encode(i,j,q,n,force=False):
         p,offset,_=material(i,q);info=g['media_info'](p);dur=q.end-q.start
         w,h=RATIOS.get(q.ratio,(info['width'],info['height']))
         if q.ratio=='original':
             factor=min(1,q.resolution/min(w,h));w,h=2*max(1,round(w*factor/2)),2*max(1,round(h*factor/2))
         elif q.resolution==720:w,h=2*round(w/3),2*round(h/3)
         else:w,h=2*(w//2),2*(h//2)
+        assets=[]
+        for asset in (q.caption_font_id,q.hook_font_id):
+            if asset:
+                f=data/'fonts'/asset
+                if f.is_file():assets.append(file_stamp(f))
+        if q.logo_id:
+            logo=g['resolve_logo'](g['LogoSettings'](asset_id=q.logo_id))
+            assets.append(file_stamp(logo.path))
+        signature=render_key(p,offset,q.model_dump(),engine,assets)
+        if not force:
+            cached=match(index,data/'exports',signature,g['media_info'],w,h,dur,info['audio'])
+            if cached:
+                g['check_cancel'](i)
+                name,report=cached;j['files'].append(name);j['reports'][name]=report;j['cache_flags'].append(True)
+                j['reused_count']+=1;j.update(status='processing',progress=100,detail='Menggunakan MP4 yang sudah tersedia')
+                return
+        started=time.monotonic()
         with tempfile.TemporaryDirectory(dir=data) as td:
             folder=Path(td); dest=data/'exports'/f'{i}_{n:03}.mp4';tmp=dest.with_suffix('.part.mp4')
             graph=''; vf=[]
@@ -249,12 +329,18 @@ Dialogue: 0,0:00:00.00,{g['stamp'](round(min(dur,q.hook_seconds)*100))},Hook,,0,
                 else:raise ValueError('FFmpeg gagal. Periksa log '+i+'.log')
                 m=g['media_info'](tmp)
                 if (m['width'],m['height'])!=(w,h) or abs(m['duration']-dur)>1 or (info['audio'] and not m['audio']):raise ValueError('QC output gagal')
-                tmp.replace(dest);j['files'].append(dest.name);j['reports'][dest.name]={**m,'encoder_actual':encoder,'start':q.start,'end':q.end}
+                tmp.replace(dest);j['files'].append(dest.name)
+                report={**m,'encoder_actual':encoder,'start':q.start,'end':q.end,'elapsed_sec':round(time.monotonic()-started,3),'cache_hit':False}
+                j['reports'][dest.name]=report;j['cache_flags'].append(False);j['rendered_count']+=1
+                # Cache index failure must never invalidate a successfully verified MP4.
+                try:
+                    if signature==render_key(p,offset,q.model_dump(),engine,assets):store(index,data/'exports',signature,dest.name,report)
+                except (OSError,ValueError):pass
             finally:tmp.unlink(missing_ok=True)
     @app.post('/api/v2/export')
     def export(q:Batch):
         for c in q.clips:checked(c)
         def work(i,j):
             for n,c in enumerate(q.clips,1):
-                g['check_cancel'](i);j['current']=n;encode(i,j,c,n)
+                g['check_cancel'](i);j['current']=n;encode(i,j,c,n,q.force)
         return job(work,len(q.clips))

@@ -1462,7 +1462,7 @@ def gemini_markdown_r1(text):
 
 
 # APP-004R.3: Gemini access diagnostic.
-def gemini_import_r(text,duration,count):
+def gemini_import_r(text,duration,count,max_clip_seconds=180):
  """Read only explicit recommendations, never example timeline/highlight rows."""
  status=re.match(r'\s*(?:[*#]+\s*)?STATUS VIDEO\s*[:：]\s*(.{1,1000})',text,re.I)
  if status:
@@ -1498,7 +1498,7 @@ def gemini_import_r(text,duration,count):
    if len(out)>=count:raise ValueError('melebihi jumlah pilihan')
    seen.add((start,end))
    title=clean(item.get('title'),160) or f'Klip {i}'
-   issue=clip_duration_issue_r2(start,end)
+   issue=clip_duration_issue_r2(start,end) if max_clip_seconds==180 else ('Durasi kurang dari 1 detik' if end-start<1 else f'Durasi {end-start:.1f} detik melebihi batas {max_clip_seconds} detik' if end-start>max_clip_seconds else '')
    if issue:errors.append(f'{title}: {issue}. Tidak dicentang; ubah waktu jika ingin menyimpan.')
    out.append(dict(start=start,end=end,title=title,hook=clean(item.get('hook'),400),ending=clean(item.get('ending'),400),reason=clean(item.get('reason'),500),selected=not bool(issue)))
   except (ValueError,TypeError) as e:errors.append(f'Klip {i}: {e}')
