@@ -1,5 +1,5 @@
 {
-    "Install-Optional-ASR.ps1":  "40b305b2af890d729a885be2f29733fb08f866411b35085f574b947c9971ba61",
+    "Install-Optional-ASR.ps1":  "bd61f31ac0ee474abd1924d7c6afa471606b1969b7749475cf021c0717df087b",
     "Provision.ps1":  "2658da1a58acbea1dc5ee43358bd0a9252a8d18242682f638f10e54cead7c522",
     "ai_engine/adaptive_crop.py":  "62ca085102793b045eb038fe1f0b0591ac738f1ef4eb3f559e991158a2f32aa4",
     "ai_engine/cinematic_crop.py":  "4a4da0bbefd299a6d658e72ef6337a01796db34015f28a90345ca8364dfbe9ce",
@@ -50,5 +50,6 @@
     "static/v2.css":  "ccb7b12c1e5e2b404928f4de2cf06cdb09ff9c4233a52252fab36b5ce41aee43",
     "static/v2.html":  "8dd7871530af3c1ceaa44a748a3fdd96ed1d027837ae74c1a8dcd96820792e26",
     "static/v2.js":  "c953ace25748ef01c657fd7c425b12092aed080ef179b727e5a36d48057aa5ef",
-    "text_composer.py":  "223402fe7ed2c8e830d00b61c4d0fe304d9245fcb3191e2f043a1cd71ed4e299"
+    "text_composer.py":  "223402fe7ed2c8e830d00b61c4d0fe304d9245fcb3191e2f043a1cd71ed4e299",
+    "asr_setup.py":  "3b0fe3c293dd48ce572c85d0bc3e4cb346b5502f4ce403c5c2a927bfd06afcb3"
 }

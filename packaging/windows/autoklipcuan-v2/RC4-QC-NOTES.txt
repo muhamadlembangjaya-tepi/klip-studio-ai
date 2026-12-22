@@ -1,0 +1,16 @@
+RC4 installer candidate, based on cf7e83c (existing RC3 Studio editor).
+- Selectable Auto Subtitle task, selected by default.
+- ASR installer creates separate venv, reuses prior model or downloads public model.
+- Real model load check; log at storage/setup-asr.log. Failed optional setup is
+  explicitly reported, core can still open, Start Menu repair shortcut available.
+- EXE automatically offers Open Studio after install.
+- QC-specific AppId/folder/shortcuts to avoid overwriting previous installation.
+- Existing installed Studio and repositories are not deleted or overwritten.
+- Real local TTS transcription QC uses the installed ASR engine, produces VTT.
+  Can use -Media "localfile.mp4" -Language id instead of the Windows TTS sample.
+- Model prep unit tests 5/5 PASS, Python syntax PASS on Linux. Windows PowerShell,
+  compiler, live TTS/Whisper, actual GUI subtitle correction/export, and complete
+  EXE fresh-install / uninstall QC not executed in Linux.
+- Not a commercial release. Desktop license enforcement remains unfinished.
+- Do not publish executable on protected download or connect real payments yet.
+- If ASR fails, see setup-asr.log. No guessing or deleting existing user data.

@@ -1,22 +1,39 @@
 param([string]$ReuseModelFrom='')
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
-$core=Join-Path $root '.venv\Scripts\python.exe'
-if(!(Test-Path $core)){throw 'Install the core studio first.'}
-& $core -m venv (Join-Path $root '.venv-asr')
-if($LASTEXITCODE -ne 0){throw 'ASR venv creation failed'}
-$asr=Join-Path $root '.venv-asr\Scripts\python.exe'
-& $asr -m pip install --disable-pip-version-check 'faster-whisper>=1,<2'
-if($LASTEXITCODE -ne 0){throw 'ASR dependencies failed'}
-$model=Join-Path $root 'asr_models\small'
-if($ReuseModelFrom){
-    foreach($name in @('model.bin','config.json','tokenizer.json')){if(!(Test-Path (Join-Path $ReuseModelFrom $name))){throw 'Source model incomplete.'}}
-    if(Test-Path $model){throw 'Model destination exists. Refusing overwrite.'}
-    New-Item -ItemType Directory -Force -Path (Split-Path $model)|Out-Null
-    Copy-Item -LiteralPath $ReuseModelFrom -Destination $model -Recurse
-}else{
-    & $asr -c "import sys; from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-small',local_dir=sys.argv[1])" $model
-    if($LASTEXITCODE -ne 0){throw 'Model download failed'}
+$logDir=Join-Path $root 'storage'
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+Start-Transcript -Path (Join-Path $logDir 'setup-asr.log') -Append | Out-Null
+try {
+    $core=Join-Path $root '.venv\Scripts\python.exe'
+    if(!(Test-Path -LiteralPath $core)){throw 'Install core studio first.'}
+    $asr=Join-Path $root '.venv-asr\Scripts\python.exe'
+    if(!(Test-Path -LiteralPath $asr)){
+        & $core -m venv (Join-Path $root '.venv-asr')
+        if($LASTEXITCODE -ne 0){throw 'ASR venv creation failed.'}
+    }
+    $ready=$false
+    try {
+        & $asr -c 'import faster_whisper, huggingface_hub, numpy'
+        $ready=($LASTEXITCODE -eq 0)
+    } catch {}
+    if(!$ready){
+        & $asr -m pip install --disable-pip-version-check 'faster-whisper>=1,<2'
+        if($LASTEXITCODE -ne 0){throw 'ASR dependencies failed.'}
+    }
+    if(!$ReuseModelFrom){
+        $previous=Join-Path $env:LOCALAPPDATA 'AutoKlipCuan-Studio\asr_models\small'
+        if((Test-Path -LiteralPath (Join-Path $previous 'model.bin')) -and
+           (Test-Path -LiteralPath (Join-Path $previous 'config.json')) -and
+           (Test-Path -LiteralPath (Join-Path $previous 'tokenizer.json'))){
+            $ReuseModelFrom=$previous
+        }
+    }
+    $argsList=@((Join-Path $root 'asr_setup.py'),$root)
+    if($ReuseModelFrom){$argsList+=@('--reuse',$ReuseModelFrom)}
+    & $asr @argsList
+    if($LASTEXITCODE -ne 0){throw 'ASR model provisioning failed. See storage/setup-asr.log.'}
+    Write-Host 'AUTOKLIPCUAN ASR PROVISION PASS' -ForegroundColor Green
+} finally {
+    Stop-Transcript | Out-Null
 }
-foreach($name in @('model.bin','config.json','tokenizer.json')){if(!(Test-Path (Join-Path $model $name))){throw 'Model incomplete.'}}
-Write-Host 'ASR files installed; run transcription QC before use.' -ForegroundColor Green

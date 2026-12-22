@@ -24,7 +24,7 @@ if(-not $iscc -and $InstallCompiler){
 if(-not $iscc){throw 'Inno Setup compiler not found. Install it or rerun with -InstallCompiler.'}
 & $iscc (Join-Path $PSScriptRoot 'AutoKlipCuan.iss')
 if($LASTEXITCODE -ne 0){throw 'EXE build failed.'}
-$exe=Join-Path $PSScriptRoot 'dist\AutoKlipCuan-Setup-DEV.exe'
+$exe=Join-Path $PSScriptRoot 'dist\AutoKlipCuan-Setup-RC4-DEV.exe'
 Get-Item $exe | Select-Object Name,Length,FullName
 Get-FileHash $exe -Algorithm SHA256
 Write-Host 'SETUP BUILD PASS (UNSIGNED DEVELOPMENT CANDIDATE)' -ForegroundColor Green
