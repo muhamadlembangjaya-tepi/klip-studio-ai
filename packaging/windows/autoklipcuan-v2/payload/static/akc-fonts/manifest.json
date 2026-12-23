@@ -79,5 +79,44 @@
     "sha256": "89b3fb38aa0d275d7a731d0d817a4f1622b316b4d7fbdedcf02ee9099ff68bc8",
     "source": "https://raw.githubusercontent.com/google/fonts/main/ofl/plusjakartasans/PlusJakartaSans%5Bwght%5D.ttf",
     "license": "https://raw.githubusercontent.com/google/fonts/main/ofl/plusjakartasans/OFL.txt"
+  },
+  {
+    "family": "AKC TikTok Sans 500",
+    "style": "Regular",
+    "path": "tiktoksans/AKC-TikTokSans-500.ttf",
+    "bytes": 202268,
+    "sha256": "e1bde1ca6b4f324262fdf781f6539c273fd85bd2450bd340d2ed3aefd545a9d3",
+    "source": "https://raw.githubusercontent.com/google/fonts/main/ofl/tiktoksans/TikTokSans%5Bopsz%2Cslnt%2Cwdth%2Cwght%5D.ttf",
+    "license": "https://raw.githubusercontent.com/google/fonts/main/ofl/tiktoksans/OFL.txt",
+    "note": "Static instance of TikTok Sans, wght=500, opsz=36, wdth=100, slnt=0; locally renamed for unambiguous rendering."
+  },
+  {
+    "family": "AKC TikTok Sans 800",
+    "style": "Regular",
+    "path": "tiktoksans/AKC-TikTokSans-800.ttf",
+    "bytes": 202268,
+    "sha256": "a8ceb8e97312d522e6f561de8bbc3b2ec5ea3969d2e3e6e53e7546f23a1273d4",
+    "source": "https://raw.githubusercontent.com/google/fonts/main/ofl/tiktoksans/TikTokSans%5Bopsz%2Cslnt%2Cwdth%2Cwght%5D.ttf",
+    "license": "https://raw.githubusercontent.com/google/fonts/main/ofl/tiktoksans/OFL.txt",
+    "note": "Static instance of TikTok Sans, wght=800, opsz=36, wdth=100, slnt=0; locally renamed for unambiguous rendering."
+  },
+  {
+    "family": "AKC TikTok Sans 900",
+    "style": "Regular",
+    "path": "tiktoksans/AKC-TikTokSans-900.ttf",
+    "bytes": 201952,
+    "sha256": "2b225d5667b7228ff79baa7f799faa80b9d54f27d27796adc3b970ff3098bb82",
+    "source": "https://raw.githubusercontent.com/google/fonts/main/ofl/tiktoksans/TikTokSans%5Bopsz%2Cslnt%2Cwdth%2Cwght%5D.ttf",
+    "license": "https://raw.githubusercontent.com/google/fonts/main/ofl/tiktoksans/OFL.txt",
+    "note": "Static instance of TikTok Sans, wght=900, opsz=36, wdth=100, slnt=0; locally renamed for unambiguous rendering."
+  },
+  {
+    "family": "Instrument Serif",
+    "style": "Italic",
+    "path": "instrumentserif/InstrumentSerif-Italic.ttf",
+    "bytes": 71592,
+    "sha256": "08939b8bdf534afec24ae0ef5e03f948940cd9a8fe08e7fecbad040e62327385",
+    "source": "https://raw.githubusercontent.com/google/fonts/main/ofl/instrumentserif/InstrumentSerif-Italic.ttf",
+    "license": "https://raw.githubusercontent.com/google/fonts/main/ofl/instrumentserif/OFL.txt"
   }
 ]

@@ -1,0 +1,10 @@
+{
+  "AutoKlipCuan.iss": "0d2318e875b9720e72d47af439526de50374161c242e8e70269f7a0a905e116d",
+  "Build-SmartInstaller.ps1": "14442880b8031fcf12904bcfe3c135501548ae64f50c97933f604346e060397c",
+  "README.txt": "f1772458ceedeebf268abc481ea8f7bcbd2e63c168cdc2703d48f66bdf77afe7",
+  "payload/Check-Install.ps1": "be68c16f84599719c6a7a46c1e2e392573fadda1c57cda1e44b83fe1d5b59cf1",
+  "payload/Provision.ps1": "37e64b718c22b2082414f4d6d5827abe54bdef4075453aee54073547c948f51a",
+  "payload/Smart-Optional.ps1": "8cd51a0238a91b5374c80defe7e298e467222ee099be93ffa2de0a2f9a132776",
+  "payload/Verify-Core.py": "fe5bf30e9d7b0cf8e6580f2b0db0ed8b427e66ffc9a50a729a81a3076e8fed46",
+  "payload/smart-install.id": "72c6e1a8c27710c37036f66fe41f605077608d91d043508c858dfd093cff990a"
+}

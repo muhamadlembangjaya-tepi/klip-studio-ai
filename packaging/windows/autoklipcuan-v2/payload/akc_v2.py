@@ -1,5 +1,5 @@
 """AutoKlipCuan V2: lightweight, optional workspace on the existing local server."""
-import hashlib,json,math,os,re,shutil,subprocess,tempfile,threading,uuid,time
+import hashlib,html,json,math,os,re,shutil,subprocess,tempfile,threading,uuid,time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
@@ -29,6 +29,15 @@ class Keyframe(BaseModel):
 class Focus(Range):
     ratio:Literal['9:16','16:9','1:1','4:5','original']='9:16'
     target:Literal['auto','left','right']='auto'
+class WordTiming(BaseModel):
+    start_ms:int=Field(ge=0,le=600000)
+    end_ms:int=Field(ge=0,le=600000)
+    text:str=Field(min_length=1,max_length=2000)
+class WordCue(BaseModel):
+    start_ms:int=Field(ge=0,le=600000)
+    end_ms:int=Field(ge=0,le=600000)
+    text:str=Field(min_length=1,max_length=2000)
+    words:list[WordTiming]=Field(max_length=2000)
 class Settings(Media):
     ratio:Literal['9:16','16:9','1:1','4:5','original']='9:16'
     layout:Literal['crop','fit','blur','gaming']='crop'
@@ -41,13 +50,21 @@ class Settings(Media):
     caption_anim:Literal['highlight','pop','bounce','fade','none']='highlight'
     hook_font_id:str=Field(default='',pattern=r'^(?:[a-f0-9]{64}\.(?:ttf|otf))?$')
     hook:str=Field(default='',max_length=160)
-    hook_style:Literal['none','headline','card','accent']='none'
+    hook_style:Literal['none','headline','card','accent','label_putih','stempel_merah','balas_komentar','zoom_tabrak','bar_penasaran','judul_sinematik']='none'
+    hook_x:float=Field(default=50,ge=0,le=100)
+    hook_y:float|None=Field(default=None,ge=0,le=100)
+    hook_scale:float=Field(default=1,ge=.4,le=2.5)
+    hook_sfx:bool=True
+    hook_comment_verified:bool=False
     hook_seconds:float=Field(default=3,ge=.2,le=MAX_CLIP_SECONDS)
     subtitle:str=Field(default='',max_length=200000)
-    caption_style:Literal['lime','gold','rose','aqua','plain']='lime'
+    word_cues:list[WordCue]=Field(default_factory=list,max_length=3000)
+    caption_style:Literal['lime','gold','rose','aqua','plain','pop_kuning','minimal_bersih','kotak_ungu','blur_reveal','serif_aksen','karaoke_hijau','satu_kata','neon_malam']='lime'
     caption_font:Literal['bold','regular','italic']='bold'
     caption_font_id:str=Field(default='',pattern=r'^(?:[a-f0-9]{64}\.(?:ttf|otf))?$')
-    caption_y:int=Field(default=70,ge=15,le=88)
+    caption_x:float=Field(default=50,ge=0,le=100)
+    caption_y:int=Field(default=70,ge=5,le=95)
+    caption_scale:float|None=Field(default=None,ge=.4,le=2.5)
     caption_size:int=Field(default=5,ge=3,le=7)
     caption_words:int=Field(default=4,ge=1,le=5)
     resolution:Literal[720,1080]=1080
@@ -61,10 +78,11 @@ class Batch(BaseModel):
 def register(app,g):
     from akc_rc2 import extract,expr,animate_ass
     from akc_cache import render_key,match,store,file_stamp,digest
+    from akc_motion import CAPTIONS,HOOKS,FONT_FILES,create_motion
     data=g['DATA']; cache=data/'v2-cache'; cache.mkdir(exist_ok=True)
     gate=threading.Lock()
     index=cache/'export-index'
-    engine=digest({name:hashlib.sha256((g['ROOT']/name).read_bytes()).hexdigest() for name in ('akc_v2.py','akc_rc2.py','akc_cache.py','app.py','clip_analysis.py','text_composer.py','overlay_composer.py','ai_engine/gaming_split.py')})
+    engine=digest({name:hashlib.sha256((g['ROOT']/name).read_bytes()).hexdigest() for name in ('akc_v2.py','akc_rc2.py','akc_cache.py','app.py','clip_analysis.py','text_composer.py','overlay_composer.py','ai_engine/gaming_split.py','akc_motion.py','static/akc-fonts/manifest.json')})
     font_root=g['ROOT']/'static'/'akc-fonts'
     manifest=font_root/'manifest.json'
     if manifest.is_file():
@@ -161,29 +179,38 @@ def register(app,g):
             m=g['media_info'](p)
             if not m['audio']:raise ValueError('Video tidak memiliki audio')
             model=g['ROOT']/'asr_models'/'small'
-            model_stamp=[file_stamp(model/x) for x in ('model.bin','config.json','tokenizer.json','vocabulary.txt') if (model/x).is_file()]
-            ck=digest({'asr':2,'source':file_stamp(p),'offset':offset,'duration':q.end-q.start,'language':q.language,'model':model_stamp,'engine':hashlib.sha256((g['ROOT']/'asr_worker.py').read_bytes()).hexdigest()})
-            f=cache/('asr-'+ck+'.vtt')
+            model_stamp=[file_stamp(model/x) for x in ('model.bin','config.json','tokenizer.json','vocabulary.txt','vocabulary.json') if (model/x).is_file()]
+            ck=digest({'asr':3,'source':file_stamp(p),'offset':offset,'duration':q.end-q.start,'language':q.language,'model':model_stamp,'engine':hashlib.sha256((g['ROOT']/'asr_worker.py').read_bytes()+(g['ROOT']/'asr_engine.py').read_bytes()).hexdigest()})
+            f=cache/('asr-'+ck+'.json')
             if f.is_file() and not f.is_symlink():
                 try:
-                    text=f.read_text(encoding='utf8')
+                    cached=json.loads(f.read_text(encoding='utf8'))
+                    text=cached['transcript']
+                    words=[WordCue.model_validate(x).model_dump() for x in cached['word_cues']]
                     if text.startswith('WEBVTT') and '-->' in text:
-                        j.update(transcript=text,detail='Subtitle dari cache',asr_cache_hit=True);return
-                except (OSError,UnicodeError):pass
+                        j.update(transcript=text,word_cues=words,detail='Subtitle dari cache',asr_cache_hit=True);return
+                except (OSError,UnicodeError,ValueError,KeyError,TypeError,AttributeError):pass
             if not g['model_lock'].acquire(False):raise ValueError('ASR sedang digunakan')
             try:
-                j.update(status='processing',detail='Transkripsi audio lokal (tanpa crop)')
-                r=g['asr'].transcribe(g['ROOT'],p,m['duration'],offset,min(m['duration'],offset+q.end-q.start),q.language,False)
+                j.update(status='processing',detail='Transkripsi audio lokal + timestamp kata (tanpa crop)')
+                r=g['asr'].transcribe(g['ROOT'],p,m['duration'],offset,min(m['duration'],offset+q.end-q.start),q.language,False,word_timestamps=True)
                 g['check_cancel'](i)
                 rows=g['ca'].parse_subtitles(r['transcript'],round(m['duration']*1000))
-                lines=['WEBVTT','']
+                lines=['WEBVTT',''];word_cues=[];off=round(offset*1000);limit=round((q.end-q.start)*1000)
+                evidence={(x['start_ms'],x['end_ms'],x['text']):x for x in r.get('word_cues',[])}
                 for row in rows:
-                    a=max(0,row['start_ms']-round(offset*1000));b=min(round((q.end-q.start)*1000),row['end_ms']-round(offset*1000))
-                    if b>a:lines.extend([g['asr'].timestamp(a)+' --> '+g['asr'].timestamp(b),row['text'],''])
-                j['transcript']='\n'.join(lines)
+                    a=max(0,row['start_ms']-off);b=min(limit,row['end_ms']-off)
+                    if b<=a:continue
+                    lines.extend([g['asr'].timestamp(a)+' --> '+g['asr'].timestamp(b),html.escape(row['text']),''])
+                    match=evidence.get((row['start_ms'],row['end_ms'],row['text']))
+                    if match:
+                        words=[dict(start_ms=max(a,w['start_ms']-off),end_ms=min(b,w['end_ms']-off),text=w['text']) for w in match['words']]
+                        if words and all(w['start_ms']<w['end_ms'] for w in words):
+                            word_cues.append(WordCue(start_ms=a,end_ms=b,text=row['text'],words=words).model_dump())
+                j['transcript']='\n'.join(lines);j['word_cues']=word_cues
                 if '-->' in j['transcript']:
                     temp=f.with_suffix('.tmp')
-                    try:temp.write_text(j['transcript'],encoding='utf8');temp.replace(f)
+                    try:temp.write_text(json.dumps({'transcript':j['transcript'],'word_cues':word_cues},ensure_ascii=False),encoding='utf8');temp.replace(f)
                     finally:temp.unlink(missing_ok=True)
             finally:g['model_lock'].release()
         return job(work)
@@ -228,6 +255,13 @@ def register(app,g):
         elif q.resolution==720:w,h=2*round(w/3),2*round(h/3)
         else:w,h=2*(w//2),2*(h//2)
         assets=[]
+        modern=q.caption_style in CAPTIONS or q.hook_style in HOOKS
+        if modern:
+            for _,rel in FONT_FILES.values():
+                assets.append(file_stamp(font_root/rel))
+        sound=q.hook_style=='stempel_merah' and bool(q.hook.strip()) and q.hook_sfx
+        impact=g['ROOT']/'static'/'motion-impact.wav'
+        if sound:assets.append(file_stamp(impact))
         for asset in (q.caption_font_id,q.hook_font_id):
             if asset:
                 f=data/'fonts'/asset
@@ -237,7 +271,7 @@ def register(app,g):
             assets.append(file_stamp(logo.path))
         signature=render_key(p,offset,q.model_dump(),engine,assets)
         if not force:
-            cached=match(index,data/'exports',signature,g['media_info'],w,h,dur,info['audio'])
+            cached=match(index,data/'exports',signature,g['media_info'],w,h,dur,info['audio'] or sound)
             if cached:
                 g['check_cancel'](i)
                 name,report=cached;j['files'].append(name);j['reports'][name]=report;j['cache_flags'].append(True)
@@ -266,15 +300,15 @@ def register(app,g):
                 else:
                     z=q.zoom; rw=2*math.ceil(w*z/2);rh=2*math.ceil(h*z/2)
                     vf.append(f'scale={rw}:{rh}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={w}:{h}:(iw-ow)*{q.x/100}:(ih-oh)*{q.y/100},setsar=1')
-            if q.subtitle.strip():
-                cap=g['CaptionL'](raw=q.subtitle,style=q.caption_style,font=q.caption_font,font_id=q.caption_font_id,y=q.caption_y,size=q.caption_size,words=q.caption_words)
+            if q.subtitle.strip() and q.caption_style not in CAPTIONS:
+                cap=g['CaptionL'](raw=q.subtitle,style=q.caption_style,font=q.caption_font,font_id=q.caption_font_id,y=max(15,min(88,q.caption_y)),size=q.caption_size,words=q.caption_words)
                 rows=g['ca'].parse_subtitles(q.subtitle,round(dur*1000))
                 if not rows:raise ValueError('Subtitle tidak memiliki cue valid')
                 fake=SimpleNamespace(captions=cap,ratio='original')
                 ass=g['write_l'](fake,SimpleNamespace(start=0,end=dur),folder,data/'fonts',{'width':w,'height':h})
                 if ass:
                     animate_ass(folder/'captions.ass',q.caption_anim);vf.append(ass)
-            if q.hook_style!='none' and q.hook.strip():
+            if q.hook_style!='none' and q.hook_style not in HOOKS and q.hook.strip():
                 clean=q.hook.translate(str.maketrans({'{':'(', '}':')','\\':'／','\n':' ','\r':' '}))
                 size=round(min(w*.065,h*.07)); color='&H002BFFCC' if q.hook_style=='accent' else '&H00FFFFFF'
                 border=3 if q.hook_style=='card' else 1
@@ -296,6 +330,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:00.00,{g['stamp'](round(min(dur,q.hook_seconds)*100))},Hook,,0,0,0,,{clean}
 """
                 (folder/'hook.ass').write_text(ass,encoding='utf8');vf.append(hook_filter)
+            if modern:
+                motion_rows=g['ca'].parse_subtitles(q.subtitle,round(dur*1000)) if q.subtitle.strip() and q.caption_style in CAPTIONS else []
+                effect=create_motion(q,motion_rows,g['ROOT'],folder,w,h,dur)
+                if effect:vf.append(effect)
             graph=(graph+';[base]' if graph else '[0:v:0]')+','.join(vf)+'[v]'
             cmd=['ffmpeg','-nostdin','-y','-ss',str(offset),'-i',p]
             output_label='[v]'
@@ -304,7 +342,16 @@ Dialogue: 0,0:00:00.00,{g['stamp'](round(min(dur,q.hook_seconds)*100))},Hook,,0,
                 cmd+=['-i',logo.path]
                 graph+=f';[1:v]scale={max(2,round(w*.15))}:-1[logo];[v][logo]overlay=W-w-W*.04:H*.04[vout]'
                 output_label='[vout]'
-            cmd+=['-t',str(dur),'-filter_complex_threads','1','-filter_complex',graph,'-map',output_label,'-map','0:a:0?','-af',f'volume={q.volume}','-c:a','aac','-b:a','160k','-pix_fmt','yuv420p','-movflags','+faststart']
+            audio_args=['-map','0:a:0?','-af',f'volume={q.volume}']
+            if sound:
+                idx=2 if q.logo_id else 1
+                cmd+=['-i',str(impact)]
+                if info['audio']:
+                    graph+=f';[0:a:0]volume={q.volume}[originalaudio];[{idx}:a:0]volume=0.45[impact];[originalaudio][impact]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=0:latency=1[aout]'
+                else:
+                    graph+=f';[{idx}:a:0]volume=0.45,apad=whole_dur={dur},atrim=duration={dur}[aout]'
+                audio_args=['-map','[aout]']
+            cmd+=['-t',str(dur),'-filter_complex_threads','1','-filter_complex',graph,'-map',output_label,*audio_args,'-c:a','aac','-b:a','160k','-pix_fmt','yuv420p','-movflags','+faststart']
             encoders=['h264_nvenc','h264_qsv','libx264'] if q.encoder=='auto' else list(dict.fromkeys([q.encoder,'libx264']))
             try:
                 for encoder in encoders:
@@ -328,7 +375,7 @@ Dialogue: 0,0:00:00.00,{g['stamp'](round(min(dur,q.hook_seconds)*100))},Hook,,0,
                     tmp.unlink(missing_ok=True)
                 else:raise ValueError('FFmpeg gagal. Periksa log '+i+'.log')
                 m=g['media_info'](tmp)
-                if (m['width'],m['height'])!=(w,h) or abs(m['duration']-dur)>1 or (info['audio'] and not m['audio']):raise ValueError('QC output gagal')
+                if (m['width'],m['height'])!=(w,h) or abs(m['duration']-dur)>1 or ((info['audio'] or sound) and not m['audio']):raise ValueError('QC output gagal')
                 tmp.replace(dest);j['files'].append(dest.name)
                 report={**m,'encoder_actual':encoder,'start':q.start,'end':q.end,'elapsed_sec':round(time.monotonic()-started,3),'cache_hit':False}
                 j['reports'][dest.name]=report;j['cache_flags'].append(False);j['rendered_count']+=1
@@ -339,7 +386,10 @@ Dialogue: 0,0:00:00.00,{g['stamp'](round(min(dur,q.hook_seconds)*100))},Hook,,0,
             finally:tmp.unlink(missing_ok=True)
     @app.post('/api/v2/export')
     def export(q:Batch):
-        for c in q.clips:checked(c)
+        for c in q.clips:
+            checked(c)
+            if c.hook_style=='balas_komentar' and c.hook.strip() and not c.hook_comment_verified:raise HTTPException(400,'Balas Komentar: konfirmasi bahwa komentar asli sebelum export.')
+            if sum(len(row.words) for row in c.word_cues)>12000:raise HTTPException(400,'Terlalu banyak timestamp kata.')
         def work(i,j):
             for n,c in enumerate(q.clips,1):
                 g['check_cancel'](i);j['current']=n;encode(i,j,c,n,q.force)
