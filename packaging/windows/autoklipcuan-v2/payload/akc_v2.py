@@ -40,7 +40,7 @@ class WordCue(BaseModel):
     words:list[WordTiming]=Field(max_length=2000)
 class Settings(Media):
     ratio:Literal['9:16','16:9','1:1','4:5','original']='9:16'
-    layout:Literal['crop','fit','blur','gaming']='crop'
+    layout:Literal['crop','fit','blur','gaming','square']='crop'
     x:float=Field(default=50,ge=0,le=100)
     y:float=Field(default=50,ge=0,le=100)
     zoom:float=Field(default=1,ge=1,le=3)
@@ -71,9 +71,46 @@ class Settings(Media):
     encoder:Literal['auto','libx264','h264_nvenc','h264_qsv']='auto'
     volume:float=Field(default=1,ge=0,le=2)
     logo_id:str=Field(default='',pattern=r'^(?:[a-f0-9]{32}\.(?:png|jpg|jpeg))?$')
+    logo_position:Literal['top_right','top_left','bottom_right','bottom_left']='top_right'
+    logo_size:float=Field(default=15,ge=5,le=50)
+    logo_x:float|None=Field(default=None,ge=0,le=100)
+    logo_y:float|None=Field(default=None,ge=0,le=100)
 class Batch(BaseModel):
     clips:list[Settings]=Field(min_length=1,max_length=10)
     force:bool=False
+
+def crop_filters(q,w,h,dur,expr):
+    # Square foreground in the original output canvas. Crop/zoom/keyframes
+    # apply to the square; subtitles, hooks and logo still use full output.
+    cw,ch=(min(w,h),min(w,h)) if q.layout=='square' else (w,h)
+    if q.keyframes:
+        z=expr(q.keyframes,'zoom',q.zoom,q.key_mode,dur);x=expr(q.keyframes,'x',q.x,q.key_mode,dur);y=expr(q.keyframes,'y',q.y,q.key_mode,dur)
+        f=f"scale=w='2*ceil({cw}*({z})/2)':h='2*ceil({ch}*({z})/2)':eval=frame:force_original_aspect_ratio=increase:force_divisible_by=2,crop={cw}:{ch}:x='(iw-ow)*({x})/100':y='(ih-oh)*({y})/100',setsar=1"
+    else:
+        rw=2*math.ceil(cw*q.zoom/2);rh=2*math.ceil(ch*q.zoom/2)
+        f=f'scale={rw}:{rh}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={cw}:{ch}:(iw-ow)*{q.x/100}:(ih-oh)*{q.y/100},setsar=1'
+    if (cw,ch)!=(w,h):
+        f+=f',pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black'
+    return f
+
+def square_blur_graph(q,w,h,dur,expr):
+    d=min(w,h)
+    # Reduced resolution background: efficient blur then upscale. Foreground retains full resolution.
+    bw=max(32,2*round(w/8));bh=max(32,2*round(h/8))
+    foreground=crop_filters(q,d,d,dur,expr)
+    return (f'[0:v:0]split=2[sqbg0][sqfg0];[sqbg0]scale={bw}:{bh}:force_original_aspect_ratio=increase:force_divisible_by=2,'
+            f'crop={bw}:{bh},boxblur=5:2,scale={w}:{h},setsar=1[sqbg];'
+            f'[sqfg0]{foreground}[sqfg];[sqbg][sqfg]overlay=(W-w)/2:(H-h)/2,setsar=1[base]')
+
+def logo_graph(q,w,h):
+    ww=max(2,round(w*q.logo_size/100));hh=max(2,round(h*q.logo_size/100))
+    if q.logo_x is not None and q.logo_y is not None:
+        x=f"'max(0,min(W-w,W*{q.logo_x/100:.8f}-w/2))'"
+        y=f"'max(0,min(H-h,H*{q.logo_y/100:.8f}-h/2))'"
+    else:
+        x='W*.04' if q.logo_position.endswith('left') else 'W-w-W*.04'
+        y='H-h-H*.04' if q.logo_position.startswith('bottom') else 'H*.04'
+    return f';[1:v]scale={ww}:{hh}:force_original_aspect_ratio=decrease,format=rgba[logo];[v][logo]overlay={x}:{y}[vout]'
 
 def register(app,g):
     from akc_rc2 import extract,expr,animate_ass
@@ -287,6 +324,9 @@ def register(app,g):
                 from ai_engine.gaming_split import split_graph
                 graph=split_graph(gaming,'base')
                 vf.append(f'scale={w}:{h}')
+            elif q.layout=='square' and w!=h:
+                graph=square_blur_graph(q,w,h,dur,expr)
+                vf.append('null')
             elif q.layout=='blur':
                 graph=(f'[0:v:0]split=2[bg0][fg0];[bg0]scale={w}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={w}:{h},boxblur=20:2[bg];'
                        f'[fg0]scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[base]')
@@ -294,12 +334,7 @@ def register(app,g):
             elif q.layout=='fit':
                 vf.append(f'scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1')
             else:
-                if q.keyframes:
-                    z=expr(q.keyframes,'zoom',q.zoom,q.key_mode,dur);x=expr(q.keyframes,'x',q.x,q.key_mode,dur);y=expr(q.keyframes,'y',q.y,q.key_mode,dur)
-                    vf.append(f"scale=w='2*ceil({w}*({z})/2)':h='2*ceil({h}*({z})/2)':eval=frame:force_original_aspect_ratio=increase:force_divisible_by=2,crop={w}:{h}:x='(iw-ow)*({x})/100':y='(ih-oh)*({y})/100',setsar=1")
-                else:
-                    z=q.zoom; rw=2*math.ceil(w*z/2);rh=2*math.ceil(h*z/2)
-                    vf.append(f'scale={rw}:{rh}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={w}:{h}:(iw-ow)*{q.x/100}:(ih-oh)*{q.y/100},setsar=1')
+                vf.append(crop_filters(q,w,h,dur,expr))
             if q.subtitle.strip() and q.caption_style not in CAPTIONS:
                 cap=g['CaptionL'](raw=q.subtitle,style=q.caption_style,font=q.caption_font,font_id=q.caption_font_id,y=max(15,min(88,q.caption_y)),size=q.caption_size,words=q.caption_words)
                 rows=g['ca'].parse_subtitles(q.subtitle,round(dur*1000))
@@ -340,7 +375,7 @@ Dialogue: 0,0:00:00.00,{g['stamp'](round(min(dur,q.hook_seconds)*100))},Hook,,0,
             if q.logo_id:
                 logo=g['resolve_logo'](g['LogoSettings'](asset_id=q.logo_id))
                 cmd+=['-i',logo.path]
-                graph+=f';[1:v]scale={max(2,round(w*.15))}:-1[logo];[v][logo]overlay=W-w-W*.04:H*.04[vout]'
+                graph+=logo_graph(q,w,h)
                 output_label='[vout]'
             audio_args=['-map','0:a:0?','-af',f'volume={q.volume}']
             if sound:
